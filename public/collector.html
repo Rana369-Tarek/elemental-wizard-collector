@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hand Gesture Data Collector</title>
+<style>
+:root{color-scheme:dark;--bg:#101216;--panel:#191d24;--gold:#e7c77d;--text:#f3f0e8;--muted:#a8b0bc;--green:#6ed6a0;--red:#ff8585}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--text);font:15px/1.5 Arial,sans-serif}
+.wrap{max-width:1050px;margin:auto}
+.top{margin-bottom:22px}
+.top h1{margin:0 0 6px;font-size:clamp(25px,4vw,36px)}
+.top p,.muted{color:var(--muted)}
+.grid{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(280px,.85fr);gap:20px}
+.panel{min-width:0;padding:18px;background:var(--panel);border:1px solid #303743;border-radius:16px}
+.video-box{position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;background:#080a0d;border-radius:12px}
+video,canvas{position:absolute;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+video{display:none}
+canvas{inset:0;pointer-events:none}
+#placeholder{text-align:center;padding:20px;color:var(--muted)}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:14px}
+button{padding:11px 16px;border:0;border-radius:9px;background:var(--gold);color:#171717;font-weight:700;cursor:pointer}
+button.secondary{background:#303946;color:var(--text)}
+button:disabled{opacity:.45;cursor:not-allowed}
+input{width:100%;margin:7px 0 14px;padding:12px;border:1px solid #3a4350;border-radius:9px;background:#11151b;color:var(--text)}
+label{font-weight:700}
+.notice{margin-top:14px;padding:12px;border-radius:9px;background:#252b34;color:var(--muted);overflow-wrap:anywhere}
+.notice.success{color:var(--green)}
+.notice.error{color:var(--red)}
+.gesture{text-align:center;padding:12px 0}
+.icon{font-size:55px}
+.gesture h2{margin:4px 0;font-size:25px}
+.hint,.phase-text{min-height:44px;color:var(--muted)}
+.stats{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:14px}
+.bar{height:9px;margin:9px 0 18px;overflow:hidden;border-radius:20px;background:#303743}
+.bar>div{height:100%;width:0;background:var(--gold);transition:width .2s}
+.pill{display:inline-block;padding:5px 10px;border-radius:30px;background:#303743;color:var(--muted);font-size:13px}
+.pill.good{background:#173b2b;color:var(--green)}
+.pill.bad{background:#442626;color:var(--red)}
+.hidden{display:none!important}
+.section-title{margin:0 0 12px}
+.phase{margin-top:18px;font-weight:700}
+@media(max-width:760px){body{padding:14px}.grid{grid-template-columns:1fr}.panel{padding:14px}}
+</style>
+</head>
+<body>
+<main class="wrap">
+<header class="top">
+<h1>Hand Gesture Data Collector</h1>
+<p>Collect verified hand landmark samples for the gesture recognition project.</p>
+</header>
+<div class="grid">
+<section class="panel">
+<h2 class="section-title">Camera</h2>
+<div class="video-box">
+<video id="video" autoplay playsinline muted></video>
+<canvas id="overlay"></canvas>
+<div id="placeholder">Camera preview will appear here.<br>Press “Enable camera” to begin.</div>
+</div>
+<div class="row">
+<button id="cameraBtn">Enable camera</button>
+<span id="cameraStatus" class="pill">Camera off</span>
+<span id="handStatus" class="pill">No hand detected</span>
+<span id="detectedStatus" class="pill">Detected: --</span>
+<span id="validStatus" class="pill">Waiting</span>
+</div>
+<div id="message" class="notice">Enable the camera, then enter a participant ID to start collecting.</div>
+</section>
+<section class="panel">
+<h2 class="section-title">Collection session</h2>
+<label for="participant">Participant ID</label>
+<input id="participant" maxlength="32" placeholder="e.g. person_01" autocomplete="off">
+<div class="gesture">
+<div id="gestureIcon" class="icon">✊</div>
+<h2 id="gestureName">Fist</h2>
+<div id="gestureHint" class="hint">Close your fingers into a natural fist. Keep the thumb visible.</div>
+</div>
+<div class="stats">
+<span id="gestureProgress">Gesture 1 of 9</span>
+<span id="sampleCount">0 / 100</span>
+</div>
+<div class="bar"><div id="progressBar"></div></div>
+<div class="phase" id="phaseTitle">Round 1 of 5</div>
+<div class="phase-text" id="phaseText">Show the requested gesture. It must be recognized before samples are collected.</div>
+<div class="row">
+<button id="startBtn" disabled>Start collection</button>
+<button id="nextBtn" class="secondary hidden" disabled>Next angle</button>
+<button id="finishBtn" class="secondary hidden">Stop</button>
+</div>
+</section>
+</div>
+</main>
+
+<script type="module">
+import{FilesetResolver,HandLandmarker}from'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs';
+
+const $=id=>document.getElementById(id),video=$('video'),canvas=$('overlay'),ctx=canvas.getContext('2d');
+const LABELS=[
+['fist','Fist','✊','Close your fingers into a natural fist. Keep the thumb visible.'],
+['open','Open Palm','✋','Spread all five fingers comfortably. Keep your palm facing the camera.'],
+['point','Point','☝️','Extend only your index finger. Fold the other fingers.'],
+['two','Two Fingers','✌️','Extend your index and middle fingers. Fold the ring and little fingers.'],
+['pinch','OK Gesture','👌','Touch your thumb and index fingertips together to form a circle. Keep the other three fingers extended.'],
+['thumb','Thumbs Up','👍','Make a fist and point your thumb upward.'],
+['horns','Horns','🤘','Extend your index finger and little finger; fold the middle and ring fingers.'],
+['shaka','Shaka','🤙','Extend your thumb and little finger; fold the three middle fingers.'],
+['none','Other Hand Pose','🖐️','Make a natural hand pose different from the eight gestures above.']
+];
+
+let landmarker=null,stream=null,running=false,busy=false,gi=0,round=0,count=0,total=0,pending=[],last=0,segment='',loopStarted=false,mode='idle',stableFrames=0,changeFrames=0,baselinePose=null;
+const PER=20,ROUNDS=5,INTERVAL=140,STABLE_FRAMES=8,CHANGE_FRAMES=10;
+
+function message(t,k=''){$('message').textContent=t;$('message').className='notice '+k}
+function distance(a,b){return Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z)}
+function jointAngle(a,b,c){
+ const ab=[a.x-b.x,a.y-b.y,a.z-b.z],cb=[c.x-b.x,c.y-b.y,c.z-b.z];
+ const dot=ab.reduce((s,v,i)=>s+v*cb[i],0),mag=Math.hypot(...ab)*Math.hypot(...cb);
+ return Math.acos(Math.max(-1,Math.min(1,dot/(mag||1))))*180/Math.PI;
+}
+function isExtended(p,mcp,pip,dip,tip){
+ return jointAngle(p[mcp],p[pip],p[dip])>148&&distance(p[tip],p[0])>distance(p[pip],p[0])*1.08;
+}
+function recognizeGesture(p){
+ const index=isExtended(p,5,6,7,8);
+ const middle=isExtended(p,9,10,11,12);
+ const ring=isExtended(p,13,14,15,16);
+ const pinky=isExtended(p,17,18,19,20);
+
+ const scale=distance(p[5],p[17])||.001;
+ const palmCenter={
+  x:(p[0].x+p[5].x+p[9].x+p[13].x+p[17].x)/5,
+  y:(p[0].y+p[5].y+p[9].y+p[13].y+p[17].y)/5,
+  z:(p[0].z+p[5].z+p[9].z+p[13].z+p[17].z)/5
+ };
+
+ const thumbAngle=jointAngle(p[2],p[3],p[4]);
+ const thumbTipDistance=distance(p[4],palmCenter);
+ const thumbExtended=thumbAngle>145&&thumbTipDistance>.75*scale;
+ const thumbUp=thumbExtended&&p[4].y<p[2].y-.12*scale;
+
+ const thumbIndexDistance=distance(p[4],p[8])/scale;
+
+ if(thumbIndexDistance<.28&&!index&&middle&&ring&&pinky)return'pinch';
+ if(!index&&!middle&&!ring&&!pinky&&thumbUp)return'thumb';
+ if(index&&middle&&ring&&pinky&&distance(p[4],p[5])/scale>.62)return'open';
+ if(index&&!middle&&!ring&&!pinky)return'point';
+ if(index&&middle&&!ring&&!pinky)return'two';
+ if(index&&!middle&&!ring&&pinky)return'horns';
+ if(!index&&!middle&&!ring&&pinky&&thumbExtended)return'shaka';
+ if(!index&&!middle&&!ring&&!pinky&&!thumbUp)return'fist';
+
+ return'none';
+}
+function updateDetectedStatus(detected){
+ const names={fist:'Fist',open:'Open Palm',point:'Point',two:'Two Fingers',pinch:'OK Gesture 👌',thumb:'Thumbs Up',horns:'Horns',shaka:'Shaka',none:'Other / Unclassified'};
+ $('detectedStatus').textContent='Detected: '+(names[detected]||detected);
+ $('detectedStatus').className=detected==='none'?'pill bad':'pill good';
+}
+function getHandPose(p){
+ const wrist=p[0],scale=distance(p[5],p[17])||.001;
+ return{x:(p[0].x+p[5].x+p[9].x+p[13].x+p[17].x)/5,y:(p[0].y+p[5].y+p[9].y+p[13].y+p[17].y)/5,size:scale,angle:Math.atan2(p[9].y-wrist.y,p[9].x-wrist.x)};
+}
+function hasChangedPose(p){
+ if(!baselinePose)return true;
+ const c=getHandPose(p),movement=Math.hypot(c.x-baselinePose.x,c.y-baselinePose.y),ratio=c.size/baselinePose.size;
+ let rotation=Math.abs(c.angle-baselinePose.angle);
+ rotation=Math.min(rotation,Math.PI*2-rotation);
+ return movement>.075||ratio>1.18||ratio<.85||rotation>.30;
+}
+function render(){
+ const g=LABELS[gi];
+ $('gestureIcon').textContent=g[2];$('gestureName').textContent=g[1];$('gestureHint').textContent=g[3];
+ $('gestureProgress').textContent=`Gesture ${gi+1} of 9`;$('sampleCount').textContent=`${round*PER+count} / 100`;
+ $('progressBar').style.width=`${(round*PER+count)}%`;
+ $('phaseTitle').textContent=`Round ${round+1} of ${ROUNDS}`;
+ $('nextBtn').classList.toggle('hidden',!running||count<PER);
+ $('nextBtn').textContent=round<ROUNDS-1?'Next angle':gi===LABELS.length-1?'Complete collection':'Next gesture';
+ $('nextBtn').disabled=busy||mode!=='ready_next';
+ $('finishBtn').classList.toggle('hidden',!running);
+}
+async function initModel(){
+ if(landmarker)return;
+ message('Loading hand landmark model...');
+ const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm');
+ const opts={baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},runningMode:'VIDEO',numHands:1,minHandDetectionConfidence:.55,minHandPresenceConfidence:.55,minTrackingConfidence:.55};
+ try{landmarker=await HandLandmarker.createFromOptions(vision,{...opts,baseOptions:{...opts.baseOptions,delegate:'GPU'}})}
+ catch{landmarker=await HandLandmarker.createFromOptions(vision,opts)}
+}
+async function startCamera(){
+ try{
+  $('cameraBtn').disabled=true;
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('Camera API is unavailable.');
+  await initModel();
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}}});
+  video.srcObject=stream;await video.play();video.style.display='block';$('placeholder').classList.add('hidden');
+  $('cameraStatus').textContent='Camera ready';$('cameraBtn').textContent='Camera enabled';$('startBtn').disabled=false;
+  message('Camera ready. Enter a participant ID, then start.','success');
+  if(!loopStarted){loopStarted=true;requestAnimationFrame(loop)}
+ }catch(e){$('cameraBtn').disabled=false;console.error(e);message(`Could not start camera: ${e.message}`,'error')}
+}
+function loop(now){
+ if(video.readyState>=2&&landmarker&&video.videoWidth){
+  const w=video.videoWidth,h=video.videoHeight;
+  if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h}
+  try{
+   const hand=landmarker.detectForVideo(video,now).landmarks?.[0];
+   ctx.clearRect(0,0,w,h);
+   if(hand){
+    $('handStatus').textContent='Hand detected';$('handStatus').className='pill good';
+    draw(hand,w,h);
+    updateDetectedStatus(recognizeGesture(hand));
+    if(running&&!busy)processHand(hand,now);
+   }else{
+    stableFrames=0;changeFrames=0;
+    $('handStatus').textContent='No hand detected';$('handStatus').className='pill bad';
+    $('detectedStatus').textContent='Detected: --';$('detectedStatus').className='pill';
+    $('validStatus').textContent='No hand';$('validStatus').className='pill bad';
+   }
+  }catch(e){console.error(e)}
+ }
+ requestAnimationFrame(loop);
+}
+function processHand(hand,now){
+ const detected=recognizeGesture(hand),expected=LABELS[gi][0];
+ if(mode==='await_gesture'){
+  if(detected===expected){stableFrames++;$('validStatus').textContent='Correct gesture detected';$('validStatus').className='pill good'}
+  else{stableFrames=0;$('validStatus').textContent='Expected: '+expected;$('validStatus').className='pill bad'}
+  if(stableFrames>=STABLE_FRAMES){
+   mode='collecting';stableFrames=0;last=now;
+   $('phaseText').textContent='Correct gesture detected. Keep it steady while collecting.';
+   message('Correct gesture. Collection started.','success');
+  }
+  return;
+ }
+ if(mode==='collecting'){
+  if(detected!==expected){
+   stableFrames=0;$('validStatus').textContent='Incorrect gesture';$('validStatus').className='pill bad';return;
+  }
+  stableFrames++;$('validStatus').textContent='Correct gesture';$('validStatus').className='pill good';
+  if(stableFrames>=STABLE_FRAMES&&now-last>=INTERVAL){last=now;capture(hand)}
+  return;
+ }
+ if(mode==='await_change'){
+  if(detected!==expected){
+   changeFrames=0;$('validStatus').textContent='Return to requested gesture';$('validStatus').className='pill bad';return;
+  }
+  if(hasChangedPose(hand)){changeFrames++;$('validStatus').textContent='New position detected';$('validStatus').className='pill good'}
+  else{changeFrames=0;$('validStatus').textContent='Change angle or position';$('validStatus').className='pill bad'}
+  if(changeFrames>=CHANGE_FRAMES){
+   mode='ready_next';$('phaseText').textContent='Position change confirmed. Press Next angle to continue.';
+   message('Position change confirmed.','success');render();
+  }
+ }
+}
+function draw(points,w,h){
+ ctx.fillStyle=ctx.strokeStyle='#e7c77d';ctx.lineWidth=Math.max(2,w/360);
+ for(const p of points){ctx.beginPath();ctx.arc(p.x*w,p.y*h,Math.max(3,w/180),0,Math.PI*2);ctx.fill()}
+ for(const chain of [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[0,17]]){
+  ctx.beginPath();chain.forEach((n,i)=>{const p=points[n];i?ctx.lineTo(p.x*w,p.y*h):ctx.moveTo(p.x*w,p.y*h)});ctx.stroke();
+ }
+}
+function capture(hand){
+ const id=$('participant').value.trim(),points=hand.map(p=>[+((1-p.x)*1280).toFixed(3),+(p.y*1280*video.videoHeight/video.videoWidth).toFixed(3)]);
+ pending.push({label:LABELS[gi][0],subject:id,segment,points});
+ count++;render();
+ if(count>=PER){
+  mode='await_change';baselinePose=getHandPose(hand);stableFrames=0;changeFrames=0;
+  $('phaseText').textContent='20 samples collected. Change your hand angle or position while keeping the same gesture.';
+  message('Collection paused. Change your hand angle or position.','success');
+  flush();render();
+ }
+}
+async function flush(){
+ if(!pending.length)return;
+ busy=true;render();const batch=pending.splice(0,100);
+ try{
+  const res=await fetch('/api/collector/samples',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({samples:batch})});
+  if(!res.ok)throw Error(await res.text());
+  total+=(await res.json()).saved;message(`Saved ${total} verified samples for this participant.`,'success');
+ }catch(e){
+  pending.unshift(...batch);message(`Upload failed. ${pending.length} samples are kept in this page. ${e.message}`,'error');
+ }finally{busy=false;render()}
+}
+function begin(){
+ const id=$('participant').value.trim();
+ if(!/^[A-Za-z0-9_-]{2,32}$/.test(id)){message('Enter a valid participant ID.','error');return}
+ if(!stream){message('Enable the camera first.','error');return}
+ running=true;gi=0;round=0;count=0;total=0;pending=[];baselinePose=null;mode='await_gesture';stableFrames=0;changeFrames=0;
+ segment=`${id}_${Date.now()}_${gi}_${round}`;
+ $('startBtn').disabled=true;$('participant').disabled=true;
+ $('phaseText').textContent='Show the requested gesture. Waiting for correct recognition.';
+ render();message('Show '+LABELS[gi][1]+'. Recording starts after validation.','success');
+}
+async function nextRound(){
+ if(busy||mode!=='ready_next')return;
+ if(pending.length)await flush();
+ if(busy||pending.length)return;
+ if(round<ROUNDS-1){
+  round++;count=0;mode='collecting';stableFrames=0;changeFrames=0;
+  $('phaseText').textContent='New position accepted. Keep the same gesture.';
+  message('Position change confirmed. Continue with the same gesture.','success');
+ }else{
+  gi++;
+  if(gi>=LABELS.length){await finish(true);return}
+  round=0;count=0;mode='await_gesture';stableFrames=0;changeFrames=0;
+  $('phaseText').textContent=`Show ${LABELS[gi][1]}. Waiting for correct recognition.`;
+  message('Next gesture: '+LABELS[gi][1],'success');
+ }
+ baselinePose=null;segment=`${$('participant').value.trim()}_${Date.now()}_${gi}_${round}`;render();
+}
+async function finish(done=false){
+ if(pending.length)await flush();
+ if(pending.length||busy){message('Some samples are still waiting to upload. Check the connection.','error');return}
+ running=false;mode='idle';$('startBtn').disabled=false;$('participant').disabled=false;$('finishBtn').classList.add('hidden');
+ message(done?`Collection complete. ${total} samples were saved. Thank you!`:`Session stopped. ${total} samples were saved.`,'success');
+ if(done){$('gestureName').textContent='Completed';$('gestureIcon').textContent='✦';$('gestureHint').textContent='You can close this page now.'}
+ render();
+}
+if(!video||!canvas||!ctx)throw Error('Collector HTML is missing video or canvas elements.');
+$('cameraBtn').addEventListener('click',startCamera);
+$('startBtn').addEventListener('click',begin);
+$('nextBtn').addEventListener('click',nextRound);
+$('finishBtn').addEventListener('click',()=>finish(false));
+render();
+</script>
+</body>
+</html>

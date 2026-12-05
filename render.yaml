@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: elemental-wizard-data-collector
+    runtime: python
+    buildCommand: pip install -r server/collector_requirements.txt
+    startCommand: python run_collector.py --host 0.0.0.0 --port $PORT --no-browser
+    disk:
+      name: gesture-dataset
+      mountPath: /opt/render/project/src/train/data
+      sizeGB: 1
